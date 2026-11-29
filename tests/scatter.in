@@ -1,0 +1,30 @@
+symbols junofirst.noi
+echo formations break up and scatter; the frame rate holds while they do
+run 60
+tap 1
+waituntil phase == 1 300 w1
+poke wave 25 w1
+poke scat_odds 3 w1
+poke demo 2 w1
+poke lives 9 w1
+poke invuln 250 w1
+poke invuln 250 w1
+run 250
+poke invuln 250 w1
+waituntil n_free >= 6 1500 w1
+poke invuln 250 w1
+screenshot shots/scatter_a.ppm
+run 20
+screenshot shots/scatter_b.ppm
+run 20
+screenshot shots/scatter_c.ppm
+poke loops 0
+poke invuln 250 w1
+run 200
+poke invuln 250 w1
+run 200
+poke invuln 250 w1
+run 200
+print loops
+echo     (this autopilot run at wave 25 is a heavy case: v1.6 managed about 400 here, v1.7 450-500)
+expect loops >= 420

@@ -90,7 +90,12 @@ s16 pvx;                       /* 8.8 px/frame */
 s16 pvz;                       /* 1/16 depth units per frame */
 u8 pstate, ptimer, invuln, fire_cd;
 u8 en_count, groups_left, grp_max, spawn_cd, fire_thr, dive_thr, max_div, n_div, eb_max;
-u8 div_idx[3];                 /* enemies diving/returning (255 = free); n_div counts them */
+u8 scat_odds;                  /* chance (of 4) that a formation breaks up rather than morphs */
+s8 f_vx[24], f_vz[24];         /* free flight: x step (px/frame), z step (1/16 units/frame) */
+u8 f_t[24], f_kind[24];        /* timer, flight style */
+u8 n_free;                     /* enemies out of formation (diving, scattering, returning) */
+u8 free_idx[24];               /* ...and which ones */
+u8 ep_full;                    /* project every enemy every frame (off in boss waves, for speed) */
 s16 g_speed, dive_vz;
 u8 eb_spd;
 u16 bonus_timer;
@@ -158,7 +163,8 @@ u8 g_xh[MAX_GRP];
 u16 g_z[MAX_GRP];              /* lead z */
 s16 g_vz[MAX_GRP];
 
-/* en_mode: 0 in formation, 1 diving at the player, 2 flying back to its slot */
+/* en_mode: 0 in formation, 1 diving at the player, 2 flying back to its slot,
+ * 3 scattered: flying its own curving path after the formation broke up */
 typedef struct {
   u8 st, type, grp, slot, mode, xh, rel, tile;   /* rel 255 = off screen */
   s8 dx; u8 sx;                                  /* sx: cached projected x */
@@ -562,7 +568,10 @@ _en_pass::
     or   a, c
     ld   6 (ix), a
     ld   l, a
-    ld   a, (_ep_i)
+    ld   a, (_ep_full)             ; normal waves: project every frame (smooth)
+    or   a, a
+    jr   NZ, 00246$
+    ld   a, (_ep_i)                ; boss waves: half the enemies per frame
     ld   c, a
     ld   a, (_frame)
     xor  a, c
@@ -1577,7 +1586,7 @@ void respawn(void) {
     g_vz[i] = -g_speed;
   }
   for (i = 0; i < MAX_EN; i++) en[i].mode = 0;
-  n_div = 0; div_idx[0] = div_idx[1] = div_idx[2] = 255;
+  n_div = 0; n_free = 0;
 }
 
 void update_player(void) {
@@ -1698,24 +1707,50 @@ void fire_at_player(u8 i, u8 rel) {
 void group_shape(u8 g) {
   u8 k;
   Enemy *e = &en[g * GSIZE];
-  u16 o = ((u16)(g_shape[g] * 17 + g_mm[g])) << 3;
+  u16 o = ((u16)(g_shape[g] * 33 + g_mm[g])) << 3;
   const u8 *mx = morph_dx + o, *mz = morph_dz + o;
   for (k = 0; k < GSIZE; k++, e++) { e->dx = *mx++; e->dzz = (u16)(*mz++) << 4; }
 }
 
-/* each formation runs a little routine: hold its shape, morph into a second
- * one (column -> zigzag, diagonals swing over, snake -> ring, twin columns ->
- * a semicircle fanned out to both sides that backs off), hold, morph back */
+/* scatter patterns: start velocities (x px/frame, z 1/16 units/frame) and curve
+ * direction for the 8 members.  0: burst outwards, 1: peel off left and right
+ * in pairs, 2: swirl - all curve the same way, some rushing the player */
+const s8 sc_vx[3][8] = {{-3, 3, -2, 2, -1, 1, -3, 3}, {-2, -2, 2, 2, -3, -3, 3, 3}, {2, -2, 3, -3, 1, -1, 2, -2}};
+const s8 sc_vz[3][8] = {{-10, -10, 6, 6, -22, -22, 12, 12}, {-4, 8, -4, 8, -14, 4, -14, 4}, {-18, 6, -10, 10, -26, -6, 0, 14}};
+const u8 sc_curve[3] = {0x55, 0x0F, 0x00};   /* bit k set: member k curves right */
+
+/* the whole formation breaks up and its members fly their own paths */
+void scatter(u8 g) {
+  u8 k, p = rand8() % 3, lv = wave > 30 ? 3 : (wave > 15 ? 2 : 1);
+  Enemy *e = &en[g * GSIZE];
+  for (k = 0; k < GSIZE; k++, e++) {
+    u8 i = g * GSIZE + k;
+    if (e->st != 1 || e->mode) continue;
+    e->z = g_z[g] + e->dzz; e->mode = 3; free_idx[n_free++] = i;
+    f_vx[i] = sc_vx[p][k]; f_vz[i] = sc_vz[p][k] - (s8)lv * 2;
+    f_kind[i] = (sc_curve[p] >> k) & 1;
+    f_t[i] = 100 + (rand8() & 63) + (k << 3);   /* they rejoin one by one */
+  }
+  g_ms[g] = 4;
+}
+
+/* each formation runs a little routine: hold its shape, then either morph into
+ * a second one (column -> zigzag, diagonals swing over, snake -> ring, twin
+ * columns -> a semicircle fanned out to both sides that backs off), hold and
+ * morph back - or break up completely, scatter across the screen and regroup */
 void manoeuvre(u8 g) {
   switch (g_ms[g]) {
-    case 0:
+    case 0: {
+      s16 r;
       if (--g_mt[g]) return;
+      r = (s16)(g_z[g] - cam_z) >> 4;
+      if (wave > 1 && r > 70 && r < 190 && (rand8() & 3) < scat_odds) { scatter(g); return; }
       g_ms[g] = 1;
       if (g_form[g] == 3) g_form[g] = 5;       /* stop the snake's wiggle */
       return;
+    }
     case 1:
-      if (g_t[g] & 2) return;                  /* one step every other update */
-      if (++g_mm[g] == 16) {
+      if (++g_mm[g] == 32) {
         g_ms[g] = 2; g_mt[g] = 50 + (rand8() & 31);
         if (g_shape[g] == 4) g_vz[g] = g_speed;   /* the fan backs away a little */
       }
@@ -1725,13 +1760,18 @@ void manoeuvre(u8 g) {
       g_ms[g] = 3;
       if (g_shape[g] == 4) g_vz[g] = -g_speed;
       return;
-    default:
-      if (g_t[g] & 2) return;
+    case 3:
       if (--g_mm[g] == 0) {
         g_ms[g] = 0; g_mt[g] = 70 + (rand8() & 63);
         if (g_shape[g] == 3) g_form[g] = 3;
       }
       break;
+    default: {                                 /* scattered: wait until all are back */
+      u8 k; Enemy *e = &en[g * GSIZE];
+      for (k = 0; k < GSIZE; k++, e++) if (e->st == 1 && e->mode) return;
+      g_ms[g] = 0; g_mt[g] = 60 + (rand8() & 63);
+      return;
+    }
   }
   group_shape(g);
 }
@@ -1739,38 +1779,40 @@ void manoeuvre(u8 g) {
 void update_groups(void) {
   static u8 g, t, xh;
   static s16 r;
-  for (g = 0; g < MAX_GRP; g++) {      /* each at 30 Hz, double steps: 0 and 2 on */
-    if ((g == 1) != (frame & 1)) continue; /* even frames, 1 on odd ones, to spread the load */
+  for (g = 0; g < MAX_GRP; g++) {
     if (!g_n[g]) continue;
-    t = (g_t[g] += 2);
+    /* movement every frame, in single steps, so formations glide smoothly */
+    t = ++g_t[g];
     xh = g_xh[g];
     switch (g_type[g]) {
       case 0:                          /* saucers: gentle sway */
-        g_x[g] = (u16)(u8)(g_base[g] + sin4[(u8)(t << 1)]) << 8;  /* t advances by 2 */
+        g_x[g] = (u16)(u8)(g_base[g] + sin4[(u8)(t << 1)]) << 8;
         break;
       case 1:                          /* darts: track the player */
-        if (xh + 2 < px) { if (xh < 208) g_x[g] += 0x140; }
-        else if (xh > px + 2) { if (xh > 48) g_x[g] -= 0x140; }
+        if (xh + 2 < px) { if (xh < 208) g_x[g] += 0xA0; }
+        else if (xh > px + 2) { if (xh > 48) g_x[g] -= 0xA0; }
         break;
       case 2:                          /* spinners: sweep edge to edge */
-        if (g_dir[g]) { g_x[g] += 0x280; if (xh >= 208) g_dir[g] = 0; }
-        else { g_x[g] -= 0x280; if (xh <= 48) g_dir[g] = 1; }
+        if (g_dir[g]) { g_x[g] += 0x140; if (xh >= 208) g_dir[g] = 0; }
+        else { g_x[g] -= 0x140; if (xh <= 48) g_dir[g] = 1; }
         break;
       default:                         /* bombers: wide slow weave */
         g_x[g] = (u16)(u8)(g_base[g] + (sin4[t] << 1)) << 8;
         break;
     }
     g_xh[g] = (u8)(g_x[g] >> 8);
+    g_z[g] += g_vz[g];
+    /* routine and depth turns at 30 Hz: group 0 and 2 on even frames, 1 on odd */
+    if ((g == 1) != (frame & 1)) continue;
     if (g_vis[g]) manoeuvre(g);
     /* depth: approach, overshoot behind the player, swing back up */
-    g_z[g] += g_vz[g] << 1;
     r = (s16)(g_z[g] - cam_z);           /* 12.4: units * 16 */
     if (r < -200 * 16 || r > 1400 * 16) {  /* lost far behind / far ahead: re-enter ahead */
       g_z[g] = cam_z + ((u16)(560 + (rand8() & 127)) << 4);
       g_vz[g] = -g_speed;
     } else if (g_vz[g] < 0 && r < -130 * 16) {
       g_vz[g] = g_speed * 3;             /* rush back up from behind */
-    } else if (g_vz[g] > 0 && r > 110 * 16) {
+    } else if (g_vz[g] > 0 && r > 110 * 16 && g_ms[g] != 2) {
       g_vz[g] = -g_speed;
     }
     g_vis[g] = (r > -100 * 16 && r < 232 * 16);  /* span is 0..84 units behind the lead */
@@ -1783,30 +1825,60 @@ void update_enemies(void) {
   static s16 r;
   static Enemy *e;
   g_mov[0] = g_mov[1] = g_mov[2] = 0;
-  if (n_div) {                         /* divers / returners (at most 3) */
-    for (i = 0; i < 3; i++) {
-      if (div_idx[i] == 255) continue;
-      e = en + div_idx[i];
-      if (e->st != 1 || !e->mode) { div_idx[i] = 255; n_div--; continue; }
+  if (n_free) {                        /* enemies flying outside their formation */
+    u8 k, nd = 0;
+    for (k = 0; k < n_free; ) {
+      i = free_idx[k];
+      e = en + i;
+      if (e->st != 1 || !e->mode) {    /* shot down or back in place: drop from the list */
+        e->mode = 0; free_idx[k] = free_idx[--n_free]; continue;
+      }
+      k++;
       g = e->grp;
       g_mov[g]++;
       xh = e->xh;
       z = e->z;
-      if (e->mode == 1) {              /* dive: home on the player, overshoot */
+      if (e->mode == 1) {              /* dive */
+        nd++;
         z += dive_vz;
-        if (xh < px) { if ((u8)(px - xh) > 1) xh++; } else if ((u8)(xh - px) > 1) xh--;
+        if (f_kind[i] == 0) {          /* home on the player */
+          if (xh < px) { if ((u8)(px - xh) > 1) xh++; } else if ((u8)(xh - px) > 1) xh--;
+        } else if (f_kind[i] == 1) {   /* zigzag down */
+          xh += f_vx[i];
+          if (!(++f_t[i] & 31)) f_vx[i] = -f_vx[i];
+        } else {                       /* swoop: start sideways, curve in on the player */
+          xh += f_vx[i];
+          if (!(++f_t[i] & 7)) {
+            if (xh < px) { if (f_vx[i] < 3) f_vx[i]++; } else if (f_vx[i] > -3) f_vx[i]--;
+          }
+        }
+        if (xh < 16) xh = 16; else if (xh > 240) xh = 240;
         r = (s16)(z - cam_z) >> 4;
         if (r < -40) e->mode = 2;
+      } else if (e->mode == 3) {       /* scattered: curving flight of its own */
+        xh += f_vx[i];
+        z += f_vz[i];
+        if (!(frame & 15)) {           /* bend the path */
+          if (f_kind[i]) { if (f_vx[i] < 3) f_vx[i]++; else f_kind[i] = 0; }
+          else { if (f_vx[i] > -3) f_vx[i]--; else f_kind[i] = 1; }
+        }
+        if (xh < 20) { xh = 20; f_vx[i] = 2; f_kind[i] = 1; }
+        else if (xh > 236) { xh = 236; f_vx[i] = -2; f_kind[i] = 0; }
+        r = (s16)(z - cam_z) >> 4;
+        if (r > 200) f_vz[i] = -8 - (s8)(rand8() & 7);         /* turn back towards you */
+        else if (r < -30) f_vz[i] = 10 + (s8)(rand8() & 7);    /* swing back up past you */
+        if (!--f_t[i]) e->mode = 2;
       } else {                         /* climb back up to the slot */
         z += 44;
         d = g_xh[g] + (u8)e->dx;
-        if (xh < d) xh++; else if (xh > d) xh--;
+        if (xh < d) { xh++; if (xh < d) xh++; } else if (xh > d) { xh--; if (xh > d) xh--; }
         dz = g_z[g] + e->dzz - z;
-        if (dz < 64 || dz > 0xFF00) { e->mode = 0; div_idx[i] = 255; n_div--; }
+        if (dz < 64 || dz > 0xFF00) { if (xh == d || (u8)(xh - d + 2) < 5) e->mode = 0; else z = g_z[g] + e->dzz; }
         else if (dz > 0x8000) z -= 88; /* slot is behind us: drift back instead */
       }
       e->xh = xh; e->z = z;
     }
+    n_div = nd;
   }
   ep_hit = 0;
   en_pass();
@@ -1828,8 +1900,13 @@ void update_enemies(void) {
     d ^= 0xA5;
     if (d < dive_thr || (e->type == 1 && d < (u8)(dive_thr + dive_thr))) {
       e->z = g_z[e->grp] + e->dzz;     /* formation members do not keep z up to date */
-      e->mode = 1; n_div++;
-      for (d = 0; d < 3; d++) if (div_idx[d] == 255) { div_idx[d] = i; break; }
+      e->mode = 1; n_div++; free_idx[n_free++] = i;
+      f_t[i] = 0;
+      d = rand8();
+      f_kind[i] = wave < 3 ? 0 : d % 3;   /* home in, zigzag, or swoop in from the side */
+      f_vx[i] = f_kind[i] == 1 ? 2 : (e->xh < px ? -2 : 2);
+      if (d & 0x80) f_vx[i] = -f_vx[i];
+      if (f_kind[i] == 2) f_vx[i] = e->xh < px ? -3 : 3;
     }
   }
   }
@@ -2129,6 +2206,7 @@ void start_wave(void) {
   fire_thr = (3 + (w >> 2) > 13 ? 13 : 3 + (w >> 2)) << 4;   /* keeps rising until wave 40 */
   dive_thr = (2 + (w >> 2) > 12 ? 12 : 2 + (w >> 2)) << 4;
   max_div = w < 3 ? 1 : (w < 12 ? 2 : 3);
+  scat_odds = w < 4 ? 1 : (w < 20 ? 2 : 3);
   eb_max = 2 + w / 10; if (eb_max > 4) eb_max = 4;
   eb_spd = 22 + (w >> 1);
   g_speed = 5 + w / 5;
@@ -2136,7 +2214,8 @@ void start_wave(void) {
   spawn_cd = 0;
   warps = 1;                           /* the warp is refilled every wave */
   hud_dirty |= HUD_WAVE | HUD_SHIPS;
-  boss_wave = (w % 10 == 0);
+  boss_wave = (w % 10 == 0); ep_full = !boss_wave;
+  if (boss_wave) scat_odds = 0;         /* escorts keep formation: the boss is enough */
   if (boss_wave) {
     groups_left = 0; grp_max = 1;         /* one escort formation at a time */
     if (bonus_timer) { bonus_timer = 0; hud_dirty |= HUD_BONUS; }
@@ -2222,9 +2301,9 @@ void boss_finish(void) {
       en[i].st = 0;
     }
   for (i = 0; i < MAX_GRP; i++) g_n[i] = 0;
-  en_count = 0; n_div = 0; div_idx[0] = div_idx[1] = div_idx[2] = 255;
+  en_count = 0; n_div = 0; n_free = 0;
   for (i = 0; i < MAX_EB; i++) eb_st[i] = 0;
-  boss_st = 0; boss_wave = 0;
+  boss_st = 0; boss_wave = 0; ep_full = 1;
   hud_dirty |= HUD_BOSS;
   add_score(boss_lv * 50, 0);                   /* 5,000 x boss level */
   if (boss_lv == 5) { won = 1; game_state = ST_TITLE; return; }
@@ -2586,7 +2665,8 @@ void title(void) {
   SMS_disableLineInterrupt();          /* a line IRQ mid-upload would corrupt VRAM */
   SMS_waitForVBlank();
   SMS_displayOff();
-  SMS_VDPturnOffFeature(VDPFEATURE_LEFTCOLBLANK);
+  if (g3d) SMS_VDPturnOnFeature(VDPFEATURE_LEFTCOLBLANK);   /* the scrolled bands wrap */
+  else SMS_VDPturnOffFeature(VDPFEATURE_LEFTCOLBLANK);
   SMS_setBGScrollX(0);
   SMS_initSprites(); SMS_finalizeSprites(); SMS_copySpritestoSAT();
   load_tiles_b3(logo_tiles, LOGO_BASE, sizeof(logo_tiles));   /* borrows the field's tiles */
@@ -2598,7 +2678,11 @@ void title(void) {
   for (;;) {
     if (redraw) {
       title_3d = 1;
-      if (redraw == 2) { SMS_disableLineInterrupt(); SMS_waitForVBlank(); SMS_displayOff(); }
+      if (redraw == 2) {
+        SMS_disableLineInterrupt(); SMS_waitForVBlank(); SMS_displayOff();
+        if (g3d) SMS_VDPturnOnFeature(VDPFEATURE_LEFTCOLBLANK);   /* 3-D may just have been chosen */
+        else SMS_VDPturnOffFeature(VDPFEATURE_LEFTCOLBLANK);
+      }
       clear_screen();
       print_at(0, 0, " SCORE 0000000        HI 0000000");
       for (r = 0; r < LOGO_H; r++) {
@@ -2736,8 +2820,8 @@ void play(void) {
   for (i = 0; i < MAX_EB; i++) eb_st[i] = 0;
   for (i = 0; i < MAX_GRP; i++) g_n[i] = 0;
   for (i = 0; i < MAX_BU; i++) bu_t[i] = 0;
-  as_st = 0; en_count = 0; n_div = 0; div_idx[0] = div_idx[1] = div_idx[2] = 255;
-  boss_st = 0; boss_wave = 0; won = 0; ai_old = 0;
+  as_st = 0; en_count = 0; n_div = 0; n_free = 0;
+  boss_st = 0; boss_wave = 0; ep_full = 1; won = 0; ai_old = 0;
   lives = 3; wave = 1; warps = 1;
   px = 128; pxf = 0x8000u; pvx = 0; pvz = 0; pstate = PL_ALIVE; invuln = 60; fire_cd = 0;
   bonus_timer = 0; astro_cd = 6;
@@ -2868,6 +2952,6 @@ void main(void) {
 }
 
 SMS_EMBED_SEGA_ROM_HEADER(9999, 0);
-SMS_EMBED_SDSC_HEADER_AUTO_DATE(1, 6, "Claude",
+SMS_EMBED_SDSC_HEADER_AUTO_DATE(1, 7, "Claude",
     "Juno First SMS",
     "A tribute to Konami's Juno First for the Sega Master System. Built with devkitSMS.");

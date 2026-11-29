@@ -27,9 +27,17 @@ at once) in columns, diagonals, twin columns and snaking lines. Each formation
 also changes shape while it flies: a column splits into a zigzag, a diagonal
 swings over to its mirror image, a snake curls into a ring, and twin columns
 fan out into a semicircle to both sides, back away a little and then close up
-into columns again. Enemies fire at you, peel off to dive at you, and loop back
-to their place in the formation. Formations that you leave behind turn round
-and come back.
+into columns again. From wave 2 a formation may instead **break up
+completely**: its eight members scatter across the screen on curving paths of
+their own (bursting outwards, peeling off left and right in pairs, or
+swirling round with some rushing you), turn back when they get far away,
+and later rejoin the formation one by one. The later the wave, the more often
+formations scatter (boss escorts keep formation).
+
+Enemies fire at you and peel off to dive at you in three styles: homing
+straight in, zigzagging down, or swooping in from the side on a curve. Divers
+loop back to their place in the formation. Formations that you leave behind
+turn round and come back.
 
 The field's colour tells you how far you've got: **green** for waves 1–10,
 **yellow** for 11–20, **blue** for 21–30, **purple** for 31–40 and **red** for
@@ -113,7 +121,9 @@ right eye, with the shutters switched in sync:
   "FIRST" 2 px in front, with the text below at the screen plane. One line
   interrupt, placed in the blank gap between the two words (the generator
   finds it and emits `TITLE_SPLIT`), changes the scroll, so neither word is
-  cut into slices. The options menu is flat.
+  cut into slices. The options menu is flat. The logo leaves the outer three
+  tile columns empty and the leftmost column is blanked, so the shifted
+  bands can't wrap anything round onto the left edge.
 - Line interrupts are switched off before any screen is redrawn (title,
   options, ending). The interrupt rewrites the scroll register, and on real
   hardware a register write moves the VDP's address pointer, so an interrupt
@@ -238,6 +248,8 @@ input and check game variables:
   colours, so the radar looked empty).
 - `opts3d.in` + `same_ppm.py`: the options screen after a 3-D game over is
   pixel-identical to the options screen on a fresh boot.
+- `scatter.in`: at wave 25 with formations breaking up often, at least six
+  enemies fly free at once and the autopilot run keeps its frame rate.
 - `look.in`, `look2.in`, `look3.in`: screenshot scripts (not part of `make playtest`) for
   the 3-D message pair, a formation mid-manoeuvre and the ship explosion.
   (Note for screenshot-based checks: `smstest` ends a frame after VBlank, so a
@@ -274,9 +286,14 @@ scaling and a sprite limiter don't fit in C alone, so:
 
 - Formations own fixed slots (formation *g* uses enemies 8g…8g+7). A formation
   that is entirely off screen costs almost nothing.
-- Formations move at 30 Hz with double steps, and members refresh their
-  projected x on alternate frames, but every member's depth is recomputed
-  every frame so motion stays smooth.
+- Formations move every frame in single steps, and every enemy's screen x
+  and depth are recomputed every frame, so formations glide smoothly (until
+  v1.6 they moved at 30 Hz in double steps and refreshed x on alternate
+  frames, which looked jerky). Only the formation routines (shape changes,
+  turning round) run at 30 Hz. Boss waves still refresh x on alternate frames
+  to make room for the boss. Shape changes take 32 small steps.
+- Enemies out of formation (diving, scattered, returning) are kept in a
+  short list, so the game only visits the ones actually flying free.
 - One assembly pass per frame positions every formation member, tests it
   against the ship and draws it; bullet hits scan only the formations that
   are on screen.

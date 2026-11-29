@@ -530,7 +530,8 @@ for y in range(FH):
 A = 0.6
 LH = 12                                        # tile rows
 OH = LH*8 - 2                                  # output height in px
-BOTW = 252.0                                   # width of the near edge
+BOTW = 236.0                                   # width of the near edge: leaves the
+                                               # edge columns blank (3-D scroll wraps them)
 def zof(v): return 1 + A*(1 - v)
 def sy(v):                                     # screen y of flat row v (0..1)
     t0 = 1/zof(0)
@@ -563,6 +564,10 @@ for oy in range(LH*8):
             if c == 0 and nz*2 >= SS*SS - 1:     # keep thin far strokes
                 c = max(((n2, c2) for c2, n2 in votes.items() if c2))[1]
             logo[oy][ox] = c
+# centre what was drawn (the letters' thickness is not symmetric)
+_used = [x for x in range(LW*8) if any(row[x] for row in logo)]
+_sh = (LW*8 - (_used[0] + _used[-1] + 1))//2
+logo = [[row[x - _sh] if 0 <= x - _sh < LW*8 else 0 for x in range(LW*8)] for row in logo]
 logo_tiles = []; logo_map = []; seen = {}
 blank = tuple([0]*32)
 seen[blank] = 0; logo_tiles += list(blank)
@@ -676,10 +681,10 @@ with open(sys.argv[1], 'w') as f:
     mdx = []; mdz = []
     for fm in range(5):
         tdx, tdz = target(fm)
-        for m in range(17):
+        for m in range(33):                  # 33 steps: one per 30 Hz update, small moves
             for k in range(8):
-                mdx.append(int(round(FDX[fm][k] + (tdx[k] - FDX[fm][k])*m/16)) & 255)
-                mdz.append(max(0, int(round(FDZ[fm][k] + (tdz[k] - FDZ[fm][k])*m/16))))
+                mdx.append(int(round(FDX[fm][k] + (tdx[k] - FDX[fm][k])*m/32)) & 255)
+                mdz.append(max(0, int(round(FDZ[fm][k] + (tdz[k] - FDZ[fm][k])*m/32))))
     f.write(carr('morph_dx', mdx))
     f.write(carr('morph_dz', mdz))
     f.write(carr('rxw', [2 + (x*43)//256 for x in range(256)]))

@@ -49,6 +49,8 @@ playtest: $(PROG).sms
 	python3 tests/mkplaytest.py $(PROG).noi tests/opts3d.in > tests/opts3d.txt
 	smstest $(PROG).sms tests/opts3d.txt
 	python3 tests/same_ppm.py shots/opts_a.ppm shots/opts_b.ppm
+	python3 tests/mkplaytest.py $(PROG).noi tests/scatter.in > tests/scatter.txt
+	smstest $(PROG).sms tests/scatter.txt
 
 clean:
 	rm -f *.rel *.ihx *.sym *.lst *.map *.noi *.lk *.asm *.rst $(PROG).sms src/gfx.h src/gfxbank.c src/bossgfx.c src/snd.h src/snd.c
